@@ -4,6 +4,8 @@
 //! `game-kit-pack` (zero external dependencies) and `game-kit-host` with
 //! granular Cargo features.
 
+#[cfg(feature = "gfx")]
+pub use game_kit_gfx as gfx;
 #[cfg(feature = "host")]
 pub use game_kit_host as host;
 #[cfg(feature = "pack")]

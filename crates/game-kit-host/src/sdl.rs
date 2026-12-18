@@ -52,6 +52,7 @@ pub const SDL_WINDOW_BORDERLESS: u32 = 0x0000_0010;
 pub const SDL_WINDOW_RESIZABLE: u32 = 0x0000_0020;
 pub const SDL_WINDOW_FULLSCREEN_DESKTOP: u32 = SDL_WINDOW_FULLSCREEN | 0x0000_1000;
 pub const SDL_WINDOW_ALLOW_HIGHDPI: u32 = 0x0000_2000;
+pub const SDL_WINDOW_VULKAN: u32 = 0x1000_0000;
 
 pub const SDL_GL_RED_SIZE: c_int = 0;
 pub const SDL_GL_GREEN_SIZE: c_int = 1;
@@ -363,6 +364,8 @@ pub struct WindowConfig<'a> {
     /// `None` enables vsync for visible windows and disables it for hidden windows.
     pub vsync: Option<bool>,
     pub gl_profile: GlProfile,
+    /// Create a Vulkan-capable window (without an OpenGL context) instead of an OpenGL window.
+    pub vulkan: bool,
     /// Hide the OS cursor automatically on non-macOS Unix (e.g. KMSDRM handhelds).
     pub hide_cursor_on_linux: bool,
 }
@@ -381,6 +384,7 @@ impl<'a> WindowConfig<'a> {
             stencil_bits: 0,
             vsync: None,
             gl_profile: GlProfile::Auto,
+            vulkan: false,
             hide_cursor_on_linux: true,
         }
     }
@@ -439,6 +443,17 @@ mod sys {
         pub fn SDL_GetQueuedAudioSize(dev: u32) -> u32;
         pub fn SDL_ClearQueuedAudio(dev: u32);
         pub fn SDL_CloseAudioDevice(dev: u32);
+        pub fn SDL_Vulkan_GetInstanceExtensions(
+            window: *mut c_void,
+            count: *mut std::os::raw::c_uint,
+            names: *mut *const c_char,
+        ) -> c_int;
+        pub fn SDL_Vulkan_CreateSurface(
+            window: *mut c_void,
+            instance: *mut c_void,
+            surface: *mut u64,
+        ) -> c_int;
+        pub fn SDL_Vulkan_GetDrawableSize(window: *mut c_void, w: *mut c_int, h: *mut c_int);
     }
 }
 
@@ -489,6 +504,12 @@ struct SdlTable {
     SDL_GetQueuedAudioSize: unsafe extern "C" fn(u32) -> u32,
     SDL_ClearQueuedAudio: unsafe extern "C" fn(u32),
     SDL_CloseAudioDevice: unsafe extern "C" fn(u32),
+    SDL_Vulkan_GetInstanceExtensions: Option<
+        unsafe extern "C" fn(*mut c_void, *mut std::os::raw::c_uint, *mut *const c_char) -> c_int,
+    >,
+    SDL_Vulkan_CreateSurface:
+        Option<unsafe extern "C" fn(*mut c_void, *mut c_void, *mut u64) -> c_int>,
+    SDL_Vulkan_GetDrawableSize: Option<unsafe extern "C" fn(*mut c_void, *mut c_int, *mut c_int)>,
 }
 
 impl SdlTable {
@@ -531,6 +552,9 @@ impl SdlTable {
             SDL_GetQueuedAudioSize: sys::SDL_GetQueuedAudioSize,
             SDL_ClearQueuedAudio: sys::SDL_ClearQueuedAudio,
             SDL_CloseAudioDevice: sys::SDL_CloseAudioDevice,
+            SDL_Vulkan_GetInstanceExtensions: Some(sys::SDL_Vulkan_GetInstanceExtensions),
+            SDL_Vulkan_CreateSurface: Some(sys::SDL_Vulkan_CreateSurface),
+            SDL_Vulkan_GetDrawableSize: Some(sys::SDL_Vulkan_GetDrawableSize),
         })
     }
 
@@ -566,6 +590,18 @@ impl SdlTable {
                         return Err(format!("missing SDL2 symbol {}", stringify!($name)));
                     }
                     std::mem::transmute::<*mut c_void, $ty>(p)
+                }};
+            }
+
+            macro_rules! sym_opt {
+                ($name:ident, $ty:ty) => {{
+                    let cname = concat!(stringify!($name), "\0");
+                    let p = libc::dlsym(handle, cname.as_ptr() as *const c_char);
+                    if p.is_null() {
+                        None
+                    } else {
+                        Some(std::mem::transmute::<*mut c_void, $ty>(p))
+                    }
                 }};
             }
 
@@ -689,6 +725,22 @@ impl SdlTable {
                 ),
                 SDL_ClearQueuedAudio: sym!(SDL_ClearQueuedAudio, unsafe extern "C" fn(u32)),
                 SDL_CloseAudioDevice: sym!(SDL_CloseAudioDevice, unsafe extern "C" fn(u32)),
+                SDL_Vulkan_GetInstanceExtensions: sym_opt!(
+                    SDL_Vulkan_GetInstanceExtensions,
+                    unsafe extern "C" fn(
+                        *mut c_void,
+                        *mut std::os::raw::c_uint,
+                        *mut *const c_char,
+                    ) -> c_int
+                ),
+                SDL_Vulkan_CreateSurface: sym_opt!(
+                    SDL_Vulkan_CreateSurface,
+                    unsafe extern "C" fn(*mut c_void, *mut c_void, *mut u64) -> c_int
+                ),
+                SDL_Vulkan_GetDrawableSize: sym_opt!(
+                    SDL_Vulkan_GetDrawableSize,
+                    unsafe extern "C" fn(*mut c_void, *mut c_int, *mut c_int)
+                ),
             })
         }
     }
@@ -732,34 +784,46 @@ impl SdlWindow {
                 return Err(format!("SDL_Init failed: {}", get_error(&sdl)));
             }
 
-            if is_gles {
-                (sdl.SDL_GL_SetAttribute)(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-                (sdl.SDL_GL_SetAttribute)(SDL_GL_CONTEXT_MINOR_VERSION, 0);
-                (sdl.SDL_GL_SetAttribute)(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
-            } else {
-                (sdl.SDL_GL_SetAttribute)(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-                (sdl.SDL_GL_SetAttribute)(SDL_GL_CONTEXT_MINOR_VERSION, 3);
-                (sdl.SDL_GL_SetAttribute)(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
-                #[cfg(target_os = "macos")]
-                (sdl.SDL_GL_SetAttribute)(
-                    SDL_GL_CONTEXT_FLAGS,
-                    SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG,
-                );
-            }
+            if !cfg.vulkan {
+                if is_gles {
+                    (sdl.SDL_GL_SetAttribute)(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+                    (sdl.SDL_GL_SetAttribute)(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+                    (sdl.SDL_GL_SetAttribute)(
+                        SDL_GL_CONTEXT_PROFILE_MASK,
+                        SDL_GL_CONTEXT_PROFILE_ES,
+                    );
+                } else {
+                    (sdl.SDL_GL_SetAttribute)(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+                    (sdl.SDL_GL_SetAttribute)(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+                    (sdl.SDL_GL_SetAttribute)(
+                        SDL_GL_CONTEXT_PROFILE_MASK,
+                        SDL_GL_CONTEXT_PROFILE_CORE,
+                    );
+                    #[cfg(target_os = "macos")]
+                    (sdl.SDL_GL_SetAttribute)(
+                        SDL_GL_CONTEXT_FLAGS,
+                        SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG,
+                    );
+                }
 
-            (sdl.SDL_GL_SetAttribute)(SDL_GL_RED_SIZE, 8);
-            (sdl.SDL_GL_SetAttribute)(SDL_GL_GREEN_SIZE, 8);
-            (sdl.SDL_GL_SetAttribute)(SDL_GL_BLUE_SIZE, 8);
-            (sdl.SDL_GL_SetAttribute)(SDL_GL_ALPHA_SIZE, 8);
-            (sdl.SDL_GL_SetAttribute)(SDL_GL_DEPTH_SIZE, cfg.depth_bits);
-            if cfg.stencil_bits > 0 {
-                (sdl.SDL_GL_SetAttribute)(SDL_GL_STENCIL_SIZE, cfg.stencil_bits);
+                (sdl.SDL_GL_SetAttribute)(SDL_GL_RED_SIZE, 8);
+                (sdl.SDL_GL_SetAttribute)(SDL_GL_GREEN_SIZE, 8);
+                (sdl.SDL_GL_SetAttribute)(SDL_GL_BLUE_SIZE, 8);
+                (sdl.SDL_GL_SetAttribute)(SDL_GL_ALPHA_SIZE, 8);
+                (sdl.SDL_GL_SetAttribute)(SDL_GL_DEPTH_SIZE, cfg.depth_bits);
+                if cfg.stencil_bits > 0 {
+                    (sdl.SDL_GL_SetAttribute)(SDL_GL_STENCIL_SIZE, cfg.stencil_bits);
+                }
+                (sdl.SDL_GL_SetAttribute)(SDL_GL_DOUBLEBUFFER, 1);
             }
-            (sdl.SDL_GL_SetAttribute)(SDL_GL_DOUBLEBUFFER, 1);
 
             let c_title =
                 CString::new(cfg.title).unwrap_or_else(|_| CString::new("game-kit").unwrap());
-            let mut flags = SDL_WINDOW_OPENGL;
+            let mut flags = if cfg.vulkan {
+                SDL_WINDOW_VULKAN
+            } else {
+                SDL_WINDOW_OPENGL
+            };
             if cfg.hidden {
                 flags |= SDL_WINDOW_HIDDEN;
             } else {
@@ -789,16 +853,21 @@ impl SdlWindow {
                 return Err(format!("SDL_CreateWindow failed: {err}"));
             }
 
-            let gl_ctx = (sdl.SDL_GL_CreateContext)(window);
-            if gl_ctx.is_null() {
-                let err = get_error(&sdl);
-                (sdl.SDL_DestroyWindow)(window);
-                (sdl.SDL_Quit)();
-                return Err(format!("SDL_GL_CreateContext failed: {err}"));
-            }
-            (sdl.SDL_GL_MakeCurrent)(window, gl_ctx);
-            let vsync = cfg.vsync.unwrap_or(!cfg.hidden);
-            let _ = (sdl.SDL_GL_SetSwapInterval)(if vsync { 1 } else { 0 });
+            let gl_ctx = if cfg.vulkan {
+                std::ptr::null_mut()
+            } else {
+                let ctx = (sdl.SDL_GL_CreateContext)(window);
+                if ctx.is_null() {
+                    let err = get_error(&sdl);
+                    (sdl.SDL_DestroyWindow)(window);
+                    (sdl.SDL_Quit)();
+                    return Err(format!("SDL_GL_CreateContext failed: {err}"));
+                }
+                (sdl.SDL_GL_MakeCurrent)(window, ctx);
+                let vsync = cfg.vsync.unwrap_or(!cfg.hidden);
+                let _ = (sdl.SDL_GL_SetSwapInterval)(if vsync { 1 } else { 0 });
+                ctx
+            };
 
             #[cfg(all(unix, not(target_os = "macos")))]
             if cfg.hide_cursor_on_linux {
@@ -903,11 +972,68 @@ impl SdlWindow {
         unsafe { (self.sdl.SDL_GL_GetProcAddress)(cname.as_ptr()) }
     }
 
+    pub fn is_vulkan(&self) -> bool {
+        self.gl_ctx.is_null()
+    }
+
+    pub fn vulkan_instance_extensions(&self) -> Result<Vec<CString>, String> {
+        let f = self.sdl.SDL_Vulkan_GetInstanceExtensions.ok_or_else(|| {
+            "SDL2 build does not export SDL_Vulkan_GetInstanceExtensions".to_string()
+        })?;
+        let mut count: std::os::raw::c_uint = 0;
+        unsafe {
+            if f(self.window, &mut count, std::ptr::null_mut()) == 0 {
+                return Err(format!(
+                    "SDL_Vulkan_GetInstanceExtensions(count) failed: {}",
+                    get_error(&self.sdl)
+                ));
+            }
+            let mut ptrs = vec![std::ptr::null::<c_char>(); count as usize];
+            if count > 0 && f(self.window, &mut count, ptrs.as_mut_ptr()) == 0 {
+                return Err(format!(
+                    "SDL_Vulkan_GetInstanceExtensions(names) failed: {}",
+                    get_error(&self.sdl)
+                ));
+            }
+            Ok(ptrs
+                .into_iter()
+                .filter(|p| !p.is_null())
+                .map(|p| CStr::from_ptr(p).to_owned())
+                .collect())
+        }
+    }
+
+    /// Create a `VkSurfaceKHR` (returned as raw `u64` handle) for a Vulkan instance pointer.
+    ///
+    /// # Safety
+    /// `instance` must be a valid `VkInstance` created with the extensions returned by
+    /// [`Self::vulkan_instance_extensions`].
+    pub unsafe fn create_vulkan_surface(&self, instance: *mut c_void) -> Result<u64, String> {
+        let f = self
+            .sdl
+            .SDL_Vulkan_CreateSurface
+            .ok_or_else(|| "SDL2 build does not export SDL_Vulkan_CreateSurface".to_string())?;
+        let mut surface: u64 = 0;
+        if f(self.window, instance, &mut surface) == 0 || surface == 0 {
+            return Err(format!(
+                "SDL_Vulkan_CreateSurface failed: {}",
+                get_error(&self.sdl)
+            ));
+        }
+        Ok(surface)
+    }
+
     pub fn drawable_size(&self) -> (i32, i32) {
         let mut w = 0;
         let mut h = 0;
         unsafe {
-            (self.sdl.SDL_GL_GetDrawableSize)(self.window, &mut w, &mut h);
+            if self.gl_ctx.is_null() {
+                if let Some(f) = self.sdl.SDL_Vulkan_GetDrawableSize {
+                    f(self.window, &mut w, &mut h);
+                }
+            } else {
+                (self.sdl.SDL_GL_GetDrawableSize)(self.window, &mut w, &mut h);
+            }
         }
         (w.max(1), h.max(1))
     }
@@ -933,8 +1059,10 @@ impl SdlWindow {
     }
 
     pub fn swap(&self) {
-        unsafe {
-            (self.sdl.SDL_GL_SwapWindow)(self.window);
+        if !self.gl_ctx.is_null() {
+            unsafe {
+                (self.sdl.SDL_GL_SwapWindow)(self.window);
+            }
         }
     }
 

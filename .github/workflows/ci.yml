@@ -43,6 +43,7 @@ jobs:
         shell: bash
         run: |
           cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo clippy --locked -p game-kit-gfx --all-targets --features gl,vk,sdl,font -- -D warnings
           if [ "$RUNNER_OS" = Linux ]; then
             cargo clippy --locked -p game-kit-host --all-targets --features evdev -- -D warnings
           fi
@@ -50,3 +51,13 @@ jobs:
         run: |
           cargo check --locked -p game-kit-pack
           cargo check --locked -p game-kit-host --no-default-features --features sdl,gl
+          cargo check --locked -p game-kit-gfx --no-default-features --features vk
+          cargo check --locked -p game-kit-gfx --no-default-features --features gl
+          cargo check --locked -p game-kit --features pack,host,gfx-gl,gfx-vk
+      - name: Dual GLES 3.0 + Vulkan 1.3 offscreen pixel-parity test
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends mesa-vulkan-drivers libgl1-mesa-dri libgles2 libsdl2-2.0-0 xvfb
+          cargo run --locked -p game-kit-gfx --no-default-features --features vk --example rhi_parity -- --vk --dump /tmp/rhi_vk.rgba
+          xvfb-run -a env LIBGL_ALWAYS_SOFTWARE=1 SDL_VIDEODRIVER=x11 cargo run --locked -p game-kit-gfx --features gl,sdl --example rhi_parity -- --gl --compare /tmp/rhi_vk.rgba

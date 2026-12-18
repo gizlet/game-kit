@@ -12,7 +12,11 @@ publish.workspace = true
 default = ["pack", "host"]
 pack = ["dep:game-kit-pack"]
 host = ["dep:game-kit-host"]
+gfx = ["dep:game-kit-gfx"]
+gfx-gl = ["gfx", "game-kit-gfx/gl"]
+gfx-vk = ["gfx", "game-kit-gfx/vk"]
 
 [dependencies]
-game-kit-host = { workspace = true, optional = true }
+game-kit-gfx = { workspace = true, optional = true }
+game-kit-host = { workspace = true, optional = true, features = ["sdl", "gl", "input", "font", "audio"] }
 game-kit-pack = { workspace = true, optional = true }

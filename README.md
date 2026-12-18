@@ -9,8 +9,10 @@ Minimal, pure-Rust platform host and offline asset-packing toolkit shared by Giz
 | Crate | Dependencies | Modules |
 | --- | --- | --- |
 | `game-kit-pack` | Zero external deps (`std` only) | `etc2` (Khronos GLES 3.0 ETC2 RGB8 / RGBA8 EAC encoder/decoder + alpha-aware mipmap chain), `texpack` (O(1) `pread`-indexed ETC2 archive with customizable header magic/version), `dds` (DXT1/3/5 + uncompressed decoder + mip-skipping + RGB565/RGBA4444), `meshopt` (exact/smooth vertex welding, UV/seam/silhouette-preserving QEM half-edge decimation with optional bone-group seam protection, generic key re-batching), `binio` (bounds-checked little-endian reader/writer), `Aabb`, `normalize_asset_path` |
-| `game-kit-host` | Optional per feature | `sdl` (raw C-ABI SDL2 bindings; links `SDL2` on macOS/Windows, `dlopen("libSDL2-2.0.so.0")` on Linux for zero-sysroot ARM64 cross-builds), `gl` (OpenGL 3.3 Core ∩ OpenGL ES 3.0 function table + optional `PolygonMode`/`TexStorage2D`/`InvalidateFramebuffer`, shader preamble/compile helpers, `OffscreenTarget` + PPM export, `RingVbo` with `PANFROST_RING_SLOTS = 4`), `input` (delegates to [`gizlet-device-input`](https://github.com/gizlet/device-input) for `GIZLET_INPUT_CONFIG`, `GIZLET_SWAP_AB`, dead zones, optional Linux `evdev`, and rumble/LED feedback), `font` (backend-agnostic pure-CPU `fontdue` CJK + Latin dynamic glyph atlas discovering `$GIZLET_FONT_DIR` first, with embedded 8×8 ASCII fallback), `audio` (non-blocking software PCM mixer, extensible `PcmSource` trait, WAV/Ogg Vorbis decoders, streaming MP3 playlists) |
-| `game-kit` | Facade crate | Re-exports `pack` and `host` behind optional features |
+| `game-kit-host` | Optional per feature | `sdl` (raw C-ABI SDL2 bindings with optional Vulkan surface helpers; links `SDL2` on macOS/Windows, `dlopen("libSDL2-2.0.so.0")` on Linux for zero-sysroot ARM64 cross-builds), `gl` (OpenGL 3.3 Core ∩ OpenGL ES 3.0 function table + optional `PolygonMode`/`TexStorage2D`/`InvalidateFramebuffer`, shader preamble/compile helpers, `OffscreenTarget` + PPM export, `RingVbo` with `PANFROST_RING_SLOTS = 4`), `input` (delegates to [`gizlet-device-input`](https://github.com/gizlet/device-input) for `GIZLET_INPUT_CONFIG`, `GIZLET_SWAP_AB`, dead zones, optional Linux `evdev`, and rumble/LED feedback), `font` (backend-agnostic pure-CPU `fontdue` CJK + Latin dynamic glyph atlas discovering `$GIZLET_FONT_DIR` first, with embedded 8×8 ASCII fallback), `audio` (non-blocking software PCM mixer, extensible `PcmSource` trait, WAV/Ogg Vorbis decoders, streaming MP3 playlists) |
+| `game-kit-gfx` | Optional `gl` (via `game-kit-host`) / `vk` (via `ash`, `loaded`) | Minimal ~20-method `sokol_gfx`-style safe Rust RHI (`GfxDevice`, `Pass`, generational `u32` handles, zero runtime `naga`, zero per-draw heap allocation). Backends: OpenGL 3.3 Core / GLES 3.0 (state shadowing, 4-ring transient UBOs, `glInvalidateFramebuffer` on `StoreOp::DontCare`) and Vulkan 1.3 (dynamic rendering + synchronization2, dynamically loaded `libvulkan`, persistently mapped per-frame UBO & upload arenas, headless offscreen + SDL2 swapchain). |
+| `game-kit-shader` | Offline CLI (`naga`) | Compiles single-source `.wgsl` shaders offline into self-contained Rust `ShaderDesc<'static>` bundles containing SPIR-V (Vulkan 1.0+/1.3), GLSL 330 core, GLSL 300 es (default `mediump` fragment precision), and GL UBO/sampler binding tables. Never linked into game binaries. |
+| `game-kit` | Facade crate | Re-exports `pack`, `host`, and `gfx` behind optional features |
 
 ## Using it
 
@@ -18,8 +20,9 @@ Minimal, pure-Rust platform host and offline asset-packing toolkit shared by Giz
 
 ```toml
 [dependencies]
-game-kit-pack = { git = "https://github.com/gizlet/game-kit", tag = "v0.1.0" }
-game-kit-host = { git = "https://github.com/gizlet/game-kit", tag = "v0.1.0", default-features = false, features = ["sdl", "gl", "input"] }
+game-kit-pack = { git = "https://github.com/gizlet/game-kit", tag = "v0.2.0" }
+game-kit-host = { git = "https://github.com/gizlet/game-kit", tag = "v0.2.0", default-features = false, features = ["sdl", "gl", "input"] }
+game-kit-gfx = { git = "https://github.com/gizlet/game-kit", tag = "v0.2.0", default-features = false, features = ["gl", "vk", "sdl"] }
 ```
 
 On Gizlet OS (Linux AArch64), enable `game-kit-host/evdev` (alongside `input`) so handheld controls are read directly from `/dev/input` via `gizlet-device-input`.
@@ -28,7 +31,7 @@ On Gizlet OS (Linux AArch64), enable `game-kit-host/evdev` (alongside `input`) s
 
 - **`gizlet/device-input`**: reused directly by `game-kit-host::input`; do not duplicate dead zones or A/B-swap logic.
 - **`gizlet/rayui`**: a separate declarative UI stack built on `raylib`. Do not mix `rayui` and `game-kit-host::sdl` in the same window/GL context; both share `gizlet-device-input` and `$GIZLET_FONT_DIR`.
-- **`gizlet/g31`**: a lower-level GPU driver implementing public graphics APIs. `game-kit` targets strictly public OpenGL ES 3.0 / OpenGL 3.3 Core today (and can add an optional Vulkan backend later without changing game parsers or asset packs).
+- **`gizlet/g31`**: a lower-level GPU driver implementing public graphics APIs. `game-kit-gfx` targets strictly public OpenGL ES 3.0 / OpenGL 3.3 Core and Vulkan 1.3 (dynamic rendering + synchronization2) so games switch backends via `BackendPreference` (or `GAME_KIT_GFX_BACKEND=vk|gl`) without changing rendering code.
 
 ## Building & Testing
 
