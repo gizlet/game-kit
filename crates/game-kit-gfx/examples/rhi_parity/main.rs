@@ -353,6 +353,87 @@ fn run_suite(gpu: &mut GfxDevice, tag: &str) -> Vec<u8> {
         );
     }
 
+    // Verify `BufferUsage::Dynamic` persists across multiple committed frames even when `Stream`
+    // buffers churn the per-frame transient upload arena, and survives same-frame double updates.
+    let green_q = quad(-0.8, -0.8, 0.8, 0.8, 0.5, [0.0, 1.0, 0.0, 1.0]);
+    let red_q = quad(-0.8, -0.8, 0.8, 0.8, 0.5, [1.0, 0.0, 0.0, 1.0]);
+    let magenta_q = quad(-0.8, -0.8, 0.8, 0.8, 0.5, [1.0, 0.0, 1.0, 1.0]);
+    let dyn_vbo = gpu
+        .create_buffer(&BufferDesc {
+            kind: BufferKind::Vertex,
+            usage: BufferUsage::Dynamic,
+            size: 0,
+            data: Some(slice_as_bytes(&green_q)),
+            label: "dyn_vbo",
+        })
+        .expect("dyn_vbo");
+    let stream_vbo = gpu
+        .create_buffer(&BufferDesc {
+            kind: BufferKind::Vertex,
+            usage: BufferUsage::Stream,
+            size: 0,
+            data: None,
+            label: "stream_vbo",
+        })
+        .expect("stream_vbo");
+    let churn = vec![0xAAu8; 4096];
+    let solid_params = Params {
+        tint: [1.0; 4],
+        flags: [0.0; 4],
+    };
+    for _ in 0..4 {
+        gpu.update_buffer(stream_vbo, &churn);
+        {
+            let mut pass = gpu.begin_pass(Some(rt), PassAction::clear([0.0, 0.0, 0.0, 1.0]));
+            pass.set_pipeline(pipe_opaque);
+            pass.set_uniform(0, &solid_params);
+            pass.set_bindings(&Bindings {
+                vertex_buffers: &[dyn_vbo],
+                index_buffer: Some((ibo, IndexType::U16, 0)),
+                textures: &[tex],
+                ..Default::default()
+            });
+            pass.draw_indexed(0, 6, 1);
+        }
+        gpu.commit();
+    }
+    let dyn_img1 = gpu.read_target_rgba(rt).expect("read dyn rt 1");
+    assert_px_near(
+        "dynamic persists green",
+        px(&dyn_img1, 32, 32),
+        [0, 255, 0, 255],
+        2,
+    );
+
+    // Update twice within one frame, then churn 3 more frames untouched.
+    gpu.update_buffer(dyn_vbo, slice_as_bytes(&red_q));
+    gpu.update_buffer(dyn_vbo, slice_as_bytes(&magenta_q));
+    for _ in 0..3 {
+        gpu.update_buffer(stream_vbo, &churn);
+        {
+            let mut pass = gpu.begin_pass(Some(rt), PassAction::clear([0.0, 0.0, 0.0, 1.0]));
+            pass.set_pipeline(pipe_opaque);
+            pass.set_uniform(0, &solid_params);
+            pass.set_bindings(&Bindings {
+                vertex_buffers: &[dyn_vbo],
+                index_buffer: Some((ibo, IndexType::U16, 0)),
+                textures: &[tex],
+                ..Default::default()
+            });
+            pass.draw_indexed(0, 6, 1);
+        }
+        gpu.commit();
+    }
+    let dyn_img2 = gpu.read_target_rgba(rt).expect("read dyn rt 2");
+    assert_px_near(
+        "dynamic double-update magenta",
+        px(&dyn_img2, 32, 32),
+        [255, 0, 255, 255],
+        2,
+    );
+    gpu.destroy_buffer(dyn_vbo);
+    gpu.destroy_buffer(stream_vbo);
+
     gpu.destroy_buffer(vbo);
     gpu.destroy_buffer(ibo);
     gpu.destroy_texture(tex);

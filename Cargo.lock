@@ -142,7 +142,7 @@ dependencies = [
 
 [[package]]
 name = "game-kit"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "game-kit-gfx",
  "game-kit-host",
@@ -151,7 +151,7 @@ dependencies = [
 
 [[package]]
 name = "game-kit-gfx"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "ash",
  "game-kit-host",
@@ -159,7 +159,7 @@ dependencies = [
 
 [[package]]
 name = "game-kit-host"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "fontdue",
  "gizlet-device-input",
@@ -170,11 +170,11 @@ dependencies = [
 
 [[package]]
 name = "game-kit-pack"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "game-kit-shader"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "naga",
 ]

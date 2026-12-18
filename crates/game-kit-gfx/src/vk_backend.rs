@@ -167,11 +167,17 @@ struct SwapchainState {
     dirty: bool,
 }
 
+struct DynamicBuffer {
+    slots: [Option<(MappedChunk, u64)>; FRAMES_IN_FLIGHT],
+    cursor: usize,
+}
+
 struct VkBufferEntry {
     kind: BufferKind,
     usage: BufferUsage,
     buffer: vk::Buffer,
     memory: Option<vk::DeviceMemory>,
+    dynamic: Option<DynamicBuffer>,
     offset: u64,
 }
 
@@ -240,6 +246,7 @@ pub struct VkBackend {
 
     frames: Vec<FrameData>,
     frame: usize,
+    frame_seq: u64,
     frame_recording: bool,
 
     swapchain: Option<SwapchainState>,
@@ -624,6 +631,7 @@ impl VkBackend {
             dummy_tex: TextureId::INVALID,
             frames,
             frame: 0,
+            frame_seq: 1,
             frame_recording: false,
             swapchain,
             pending_width: width,
@@ -679,9 +687,9 @@ impl VkBackend {
                 .reset_command_pool(f.cmd_pool, vk::CommandPoolResetFlags::empty());
             f.garbage.drain(&self.device);
             f.upload.reset(&self.device);
-            f.ubo_chunk.offset = 0;
-            // Zero the first UBO slot range so unbound/unwritten shaders read deterministic 0s.
+            // Zero the first UBO slot range and reserve it so unbound slots read deterministic 0s.
             ptr::write_bytes(f.ubo_chunk.ptr, 0, self.ubo_align);
+            f.ubo_chunk.offset = self.ubo_align;
             let _ = self.device.begin_command_buffer(
                 f.cmd,
                 &vk::CommandBufferBeginInfo::default()
@@ -808,7 +816,7 @@ impl VkBackend {
             BufferKind::Vertex => vk::BufferUsageFlags::VERTEX_BUFFER,
             BufferKind::Index => vk::BufferUsageFlags::INDEX_BUFFER,
         };
-        if matches!(desc.usage, BufferUsage::Dynamic | BufferUsage::Stream) {
+        if desc.usage == BufferUsage::Stream {
             let mut buffer = vk::Buffer::null();
             let mut offset = 0u64;
             if let Some(data) = desc.data {
@@ -830,7 +838,43 @@ impl VkBackend {
                 usage: desc.usage,
                 buffer,
                 memory: None,
+                dynamic: None,
                 offset,
+            });
+            return Ok(BufferId(raw));
+        }
+        if desc.usage == BufferUsage::Dynamic {
+            let init_len = desc.data.map_or(desc.size, |d| d.len().max(desc.size));
+            let mut dynamic = DynamicBuffer {
+                slots: [const { None }; FRAMES_IN_FLIGHT],
+                cursor: 0,
+            };
+            let mut buffer = vk::Buffer::null();
+            if init_len > 0 {
+                let chunk = create_mapped_chunk(
+                    &self.instance,
+                    self.phys,
+                    &self.device,
+                    vk_usage,
+                    init_len,
+                )?;
+                if let Some(data) = desc.data {
+                    if !data.is_empty() {
+                        unsafe {
+                            ptr::copy_nonoverlapping(data.as_ptr(), chunk.ptr, data.len());
+                        }
+                    }
+                }
+                buffer = chunk.buffer;
+                dynamic.slots[0] = Some((chunk, self.frame_seq));
+            }
+            let raw = self.buffers.insert(VkBufferEntry {
+                kind: desc.kind,
+                usage: desc.usage,
+                buffer,
+                memory: None,
+                dynamic: Some(dynamic),
+                offset: 0,
             });
             return Ok(BufferId(raw));
         }
@@ -878,6 +922,7 @@ impl VkBackend {
             usage: desc.usage,
             buffer,
             memory: Some(memory),
+            dynamic: None,
             offset: 0,
         });
         Ok(BufferId(raw))
@@ -887,22 +932,76 @@ impl VkBackend {
         if data.is_empty() {
             return;
         }
-        let is_dynamic = self
-            .buffers
-            .get(id.raw())
-            .is_some_and(|b| matches!(b.usage, BufferUsage::Dynamic | BufferUsage::Stream));
-        if !is_dynamic {
+        let Some((kind, usage)) = self.buffers.get(id.raw()).map(|b| (b.kind, b.usage)) else {
             return;
-        }
-        self.ensure_frame_started();
-        if let Ok((buf, off)) =
-            self.frames[self.frame]
-                .upload
-                .alloc(&self.instance, self.phys, &self.device, data, 16)
-        {
-            if let Some(entry) = self.buffers.get_mut(id.raw()) {
-                entry.buffer = buf;
-                entry.offset = off;
+        };
+        match usage {
+            BufferUsage::Immutable => {}
+            BufferUsage::Stream => {
+                self.ensure_frame_started();
+                if let Ok((buf, off)) = self.frames[self.frame].upload.alloc(
+                    &self.instance,
+                    self.phys,
+                    &self.device,
+                    data,
+                    16,
+                ) {
+                    if let Some(entry) = self.buffers.get_mut(id.raw()) {
+                        entry.buffer = buf;
+                        entry.offset = off;
+                    }
+                }
+            }
+            BufferUsage::Dynamic => {
+                // Ensure the current in-flight frame fence has been awaited before reusing slots.
+                self.ensure_frame_started();
+                let vk_usage = match kind {
+                    BufferKind::Vertex => vk::BufferUsageFlags::VERTEX_BUFFER,
+                    BufferKind::Index => vk::BufferUsageFlags::INDEX_BUFFER,
+                };
+                let frame_seq = self.frame_seq;
+                let frame_idx = self.frame;
+                let Some(entry) = self.buffers.get_mut(id.raw()) else {
+                    return;
+                };
+                let Some(dyn_buf) = entry.dynamic.as_mut() else {
+                    return;
+                };
+                let next = (dyn_buf.cursor + 1) % FRAMES_IN_FLIGHT;
+                let can_reuse = dyn_buf.slots[next].as_ref().is_some_and(|(chunk, seq)| {
+                    chunk.capacity >= data.len()
+                        && seq.saturating_add(FRAMES_IN_FLIGHT as u64) <= frame_seq
+                });
+                if !can_reuse {
+                    let alloc = data.len().next_power_of_two().max(256);
+                    let Ok(chunk) = create_mapped_chunk(
+                        &self.instance,
+                        self.phys,
+                        &self.device,
+                        vk_usage,
+                        alloc,
+                    ) else {
+                        return;
+                    };
+                    if let Some((old, _)) = dyn_buf.slots[next].replace((chunk, frame_seq)) {
+                        unsafe {
+                            self.device.unmap_memory(old.memory);
+                        }
+                        self.frames[frame_idx]
+                            .garbage
+                            .buffers
+                            .push((old.buffer, old.memory));
+                    }
+                }
+                if let Some((chunk, seq)) = dyn_buf.slots[next].as_mut() {
+                    unsafe {
+                        ptr::copy_nonoverlapping(data.as_ptr(), chunk.ptr, data.len());
+                    }
+                    *seq = frame_seq;
+                    dyn_buf.cursor = next;
+                    entry.buffer = chunk.buffer;
+                    entry.offset = 0;
+                }
             }
         }
     }
@@ -915,6 +1014,17 @@ impl VkBackend {
                     .garbage
                     .buffers
                     .push((b.buffer, mem));
+            }
+            if let Some(dyn_buf) = b.dynamic {
+                for (chunk, _) in dyn_buf.slots.into_iter().flatten() {
+                    unsafe {
+                        self.device.unmap_memory(chunk.memory);
+                    }
+                    self.frames[self.frame]
+                        .garbage
+                        .buffers
+                        .push((chunk.buffer, chunk.memory));
+                }
             }
         }
     }
@@ -1709,7 +1819,12 @@ impl VkBackend {
                 .take(MAX_VERTEX_BUFFERS)
                 .enumerate()
             {
-                if let Some(buf) = self.buffers.get(bid.raw()) {
+                if let Some(buf) = self.buffers.get_mut(bid.raw()) {
+                    if let Some(dyn_buf) = buf.dynamic.as_mut() {
+                        if let Some((_, seq)) = dyn_buf.slots[dyn_buf.cursor].as_mut() {
+                            *seq = self.frame_seq;
+                        }
+                    }
                     if buf.buffer != vk::Buffer::null() {
                         let extra = bindings.vertex_offsets.get(i).copied().unwrap_or(0) as u64;
                         let bufs = [buf.buffer];
@@ -1723,7 +1838,12 @@ impl VkBackend {
             }
         }
         if let Some((ibo_id, idx_ty, extra_off)) = bindings.index_buffer {
-            if let Some(buf) = self.buffers.get(ibo_id.raw()) {
+            if let Some(buf) = self.buffers.get_mut(ibo_id.raw()) {
+                if let Some(dyn_buf) = buf.dynamic.as_mut() {
+                    if let Some((_, seq)) = dyn_buf.slots[dyn_buf.cursor].as_mut() {
+                        *seq = self.frame_seq;
+                    }
+                }
                 if buf.buffer != vk::Buffer::null() {
                     let vk_ty = match idx_ty {
                         IndexType::U16 => vk::IndexType::UINT16,
@@ -2068,6 +2188,7 @@ impl VkBackend {
 
         self.frame_recording = false;
         self.frame = (self.frame + 1) % FRAMES_IN_FLIGHT;
+        self.frame_seq = self.frame_seq.wrapping_add(1);
         if self.tex_desc_cache.len() >= (TEX_DESC_POOL_CAPACITY as usize) * 3 / 4 {
             unsafe {
                 let _ = self.device.device_wait_idle();
@@ -2112,6 +2233,11 @@ impl Drop for VkBackend {
                 if let Some(mem) = b.memory {
                     self.device.destroy_buffer(b.buffer, None);
                     self.device.free_memory(mem, None);
+                }
+                if let Some(dyn_buf) = b.dynamic {
+                    for (chunk, _) in dyn_buf.slots.into_iter().flatten() {
+                        destroy_mapped_chunk(&self.device, chunk);
+                    }
                 }
             }
             for (_, samp) in self.samplers.drain(..) {

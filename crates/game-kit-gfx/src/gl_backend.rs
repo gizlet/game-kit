@@ -404,7 +404,7 @@ impl GlBackend {
                     self.shadow_textures[0] = 0;
                     return Err("compressed texture requires at least mip level 0".into());
                 }
-                let (internal, fmt, ty) = gl_uncompressed_format(desc.format);
+                let (internal, fmt, ty) = gl_uncompressed_format(desc.format, self.is_gles);
                 (self.gl.TexImage2D)(
                     GL_TEXTURE_2D,
                     0,
@@ -434,7 +434,7 @@ impl GlBackend {
                             mip.data.as_ptr() as *const c_void,
                         );
                     } else {
-                        let (internal, fmt, ty) = gl_uncompressed_format(desc.format);
+                        let (internal, fmt, ty) = gl_uncompressed_format(desc.format, self.is_gles);
                         (self.gl.TexImage2D)(
                             GL_TEXTURE_2D,
                             level as GLint,
@@ -483,7 +483,7 @@ impl GlBackend {
         if t.format.is_compressed() || x + width > t.width || y + height > t.height {
             return;
         }
-        let (_, fmt, ty) = gl_uncompressed_format(t.format);
+        let (_, fmt, ty) = gl_uncompressed_format(t.format, self.is_gles);
         unsafe {
             (self.gl.ActiveTexture)(GL_TEXTURE0);
             if self.shadow_textures[0] != t.tex {
@@ -1211,10 +1211,19 @@ fn gl_buffer_usage(usage: BufferUsage) -> GLenum {
     }
 }
 
-fn gl_uncompressed_format(fmt: TextureFormat) -> (GLint, GLenum, GLenum) {
+fn gl_uncompressed_format(fmt: TextureFormat, is_gles: bool) -> (GLint, GLenum, GLenum) {
     match fmt {
         TextureFormat::Rgba8 => (GL_RGBA8 as GLint, GL_RGBA, GL_UNSIGNED_BYTE),
-        TextureFormat::Rgb565 => (GL_RGB565 as GLint, GL_RGB, GL_UNSIGNED_SHORT_5_6_5),
+        TextureFormat::Rgb565 => (
+            if is_gles {
+                GL_RGB565 as GLint
+            } else {
+                // `GL_RGB565` was added in desktop OpenGL 4.1; use unsized `GL_RGB` on GL 3.3 Core.
+                GL_RGB as GLint
+            },
+            GL_RGB,
+            GL_UNSIGNED_SHORT_5_6_5,
+        ),
         TextureFormat::R8 => (GL_R8 as GLint, GL_RED, GL_UNSIGNED_BYTE),
         TextureFormat::Etc2Rgb8 | TextureFormat::Etc2Rgba8 => {
             unreachable!("compressed format handled separately")
