@@ -1,0 +1,30 @@
+[package]
+name = "game-kit-host"
+description = "Minimal cross-platform runtime host for Gizlet games (dlopen SDL2, GL 3.3 / GLES 3.0 loader & helpers, gizlet-device-input bridge, pure-CPU CJK font atlas, software PCM audio mixer)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+default = ["sdl", "gl", "input", "font", "audio"]
+sdl = []
+gl = []
+input = ["dep:gizlet-device-input"]
+evdev = ["input", "gizlet-device-input/evdev"]
+font = ["dep:fontdue"]
+audio-wav = []
+audio-ogg = ["audio-wav", "dep:lewton"]
+audio-mp3 = ["audio-wav", "dep:nanomp3"]
+audio = ["audio-wav", "audio-ogg", "audio-mp3"]
+
+[dependencies]
+fontdue = { workspace = true, optional = true }
+gizlet-device-input = { workspace = true, optional = true }
+lewton = { workspace = true, optional = true }
+nanomp3 = { workspace = true, optional = true }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+libc = { workspace = true }
