@@ -14,14 +14,14 @@ sdl = []
 gl = []
 input = ["dep:gizlet-device-input"]
 evdev = ["input", "gizlet-device-input/evdev"]
-font = ["dep:fontdue"]
+font = ["dep:ab_glyph"]
 audio-wav = []
 audio-ogg = ["audio-wav", "dep:lewton"]
 audio-mp3 = ["audio-wav", "dep:nanomp3"]
 audio = ["audio-wav", "audio-ogg", "audio-mp3"]
 
 [dependencies]
-fontdue = { workspace = true, optional = true }
+ab_glyph = { workspace = true, optional = true }
 gizlet-device-input = { workspace = true, optional = true }
 lewton = { workspace = true, optional = true }
 nanomp3 = { workspace = true, optional = true }

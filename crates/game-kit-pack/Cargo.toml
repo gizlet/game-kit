@@ -1,6 +1,6 @@
 [package]
 name = "game-kit-pack"
-description = "Zero-dependency pure-Rust offline asset-packing primitives (ETC2, DDS, O(1) texture packs, QEM mesh optimization, little-endian binio)"
+description = "Pure-Rust offline asset-packing primitives (ETC2, DDS, O(1) texture packs, QEM mesh optimization, little-endian binio; optional serde_json and Gizlet .gzla split-pack helpers)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,4 +8,13 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+default = []
+json = ["dep:serde_json"]
+gzla = ["json", "dep:crc32fast", "dep:flate2", "dep:sha2"]
+
 [dependencies]
+crc32fast = { workspace = true, optional = true }
+flate2 = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }

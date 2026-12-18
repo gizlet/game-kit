@@ -1,10 +1,14 @@
-//! Pure-Rust, backend-agnostic dynamic TTF/OTF/TTC CJK + Latin glyph cache (`fontdue`)
-//! with single-atlas batching (`1024x512` `RGBA8`, solid white corner block for UI quads)
-//! and automatic fallback to an embedded 8x8 ASCII bitmap font.
+//! Pure-Rust, backend-agnostic dynamic TTF/OTF/TTC CJK + Latin glyph cache (`ab_glyph`)
+//! with lazy zero-copy table parsing, single-atlas batching (`1024x512` `RGBA8`, solid white
+//! corner block for UI quads), and automatic fallback to an embedded 8x8 ASCII bitmap font.
 
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+use ab_glyph::{point, Font, FontRef, PxScale, ScaleFont};
+
+pub use ab_glyph::FontVec;
 
 pub const DYNAMIC_ATLAS_W: usize = 1024;
 pub const DYNAMIC_ATLAS_H: usize = 512;
@@ -32,7 +36,10 @@ pub struct CachedGlyph {
 }
 
 struct DynamicTtfAtlas {
-    font: fontdue::Font,
+    font: FontVec,
+    /// Ratio `(ascent - descent) / units_per_em` converting CSS/em `px` to `ab_glyph::PxScale`
+    /// so visual sizing stays identical across fonts with differing vertical metrics.
+    em_to_px_ratio: f32,
     font_name: String,
     rgba: Vec<u8>,
     cache: HashMap<(char, u16), CachedGlyph>,
@@ -45,11 +52,24 @@ struct DynamicTtfAtlas {
 }
 
 impl DynamicTtfAtlas {
-    fn new(font: fontdue::Font, font_name: String) -> Self {
+    fn new(font: FontVec, font_name: String) -> Self {
+        let em_to_px_ratio = font
+            .units_per_em()
+            .filter(|&u| u > 0.0 && u.is_finite())
+            .map(|u| {
+                let h = font.height_unscaled();
+                if h > 0.0 && h.is_finite() {
+                    h / u
+                } else {
+                    1.0
+                }
+            })
+            .unwrap_or(1.0);
         let mut rgba = vec![0u8; DYNAMIC_ATLAS_W * DYNAMIC_ATLAS_H * 4];
         write_white_corner(&mut rgba, DYNAMIC_ATLAS_W);
         Self {
             font,
+            em_to_px_ratio,
             font_name,
             rgba,
             cache: HashMap::with_capacity(512),
@@ -84,16 +104,27 @@ impl DynamicTtfAtlas {
         }
     }
 
+    #[inline]
+    fn ab_scale(&self, px: f32) -> PxScale {
+        PxScale::from(px * self.em_to_px_ratio)
+    }
+
     fn ascent(&self, scale: f32) -> f32 {
         let px = Self::px_for_scale(scale);
-        self.font
-            .horizontal_line_metrics(px)
-            .map(|m| m.ascent)
-            .unwrap_or(px * 0.82)
+        let asc = self.font.as_scaled(self.ab_scale(px)).ascent();
+        if asc > 0.0 && asc.is_finite() {
+            asc
+        } else {
+            px * 0.82
+        }
     }
 
     fn measure_char(&self, ch: char, px: f32) -> f32 {
-        self.font.metrics(ch, px).advance_width
+        if let Some(&g) = self.cache.get(&(ch, px.round() as u16)) {
+            return g.advance;
+        }
+        let scaled = self.font.as_scaled(self.ab_scale(px));
+        scaled.h_advance(self.font.glyph_id(ch))
     }
 
     fn get_or_rasterize(&mut self, ch: char, scale: f32) -> CachedGlyph {
@@ -103,8 +134,11 @@ impl DynamicTtfAtlas {
             return g;
         }
 
-        let (metrics, bitmap) = self.font.rasterize(ch, px);
-        if metrics.width == 0 || metrics.height == 0 {
+        let px_scale = self.ab_scale(px);
+        let gid = self.font.glyph_id(ch);
+        let advance = self.font.as_scaled(px_scale).h_advance(gid);
+        let glyph = gid.with_scale_and_position(px_scale, point(0.0, 0.0));
+        let Some(outlined) = self.font.outline_glyph(glyph) else {
             let g = CachedGlyph {
                 u0: 0.0,
                 v0: 0.0,
@@ -112,16 +146,36 @@ impl DynamicTtfAtlas {
                 v1: 0.0,
                 width: 0.0,
                 height: 0.0,
-                xmin: metrics.xmin as f32,
-                ymin: metrics.ymin as f32,
-                advance: metrics.advance_width,
+                xmin: 0.0,
+                ymin: 0.0,
+                advance,
+            };
+            self.cache.insert(key, g);
+            return g;
+        };
+
+        let bb = outlined.px_bounds();
+        let gw = bb.width().ceil().max(0.0) as usize;
+        let gh = bb.height().ceil().max(0.0) as usize;
+        let xmin = bb.min.x;
+        // Convert ab_glyph y-down baseline bounds to y-up `ymin` so `baseline - ymin - height == baseline + bb.min.y`.
+        let ymin = -bb.max.y;
+        if gw == 0 || gh == 0 {
+            let g = CachedGlyph {
+                u0: 0.0,
+                v0: 0.0,
+                u1: 0.0,
+                v1: 0.0,
+                width: 0.0,
+                height: 0.0,
+                xmin,
+                ymin,
+                advance,
             };
             self.cache.insert(key, g);
             return g;
         }
 
-        let gw = metrics.width;
-        let gh = metrics.height;
         if self.cursor_x + gw + 1 > DYNAMIC_ATLAS_W {
             self.cursor_x = 0;
             self.cursor_y += self.shelf_h + 1;
@@ -129,18 +183,17 @@ impl DynamicTtfAtlas {
         }
         if self.cursor_y + gh + 1 > DYNAMIC_ATLAS_H {
             // Emergency wrap if a single frame exhausts the whole atlas (very unlikely at 1024x512).
-            let g = CachedGlyph {
+            return CachedGlyph {
                 u0: 0.0,
                 v0: 0.0,
                 u1: 0.0,
                 v1: 0.0,
                 width: 0.0,
                 height: 0.0,
-                xmin: metrics.xmin as f32,
-                ymin: metrics.ymin as f32,
-                advance: metrics.advance_width,
+                xmin,
+                ymin,
+                advance,
             };
-            return g;
         }
 
         let ox = self.cursor_x;
@@ -150,18 +203,20 @@ impl DynamicTtfAtlas {
             self.shelf_h = gh;
         }
 
-        for row in 0..gh {
-            let dst_row = (oy + row) * DYNAMIC_ATLAS_W;
-            let src_row = row * gw;
-            for col in 0..gw {
-                let cov = bitmap[src_row + col];
-                let o = (dst_row + ox + col) * 4;
-                self.rgba[o] = 255;
-                self.rgba[o + 1] = 255;
-                self.rgba[o + 2] = 255;
-                self.rgba[o + 3] = cov;
+        // Rasterize analytical coverage directly into the RGBA8 atlas without an intermediate Vec.
+        let rgba = &mut self.rgba;
+        outlined.draw(|gx, gy, cov| {
+            let x = gx as usize;
+            let y = gy as usize;
+            if x < gw && y < gh {
+                let a = (cov.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                let o = ((oy + y) * DYNAMIC_ATLAS_W + ox + x) * 4;
+                rgba[o] = 255;
+                rgba[o + 1] = 255;
+                rgba[o + 2] = 255;
+                rgba[o + 3] = a;
             }
-        }
+        });
 
         self.dirty_y_min = self.dirty_y_min.min(oy);
         self.dirty_y_max = self.dirty_y_max.max((oy + gh).min(DYNAMIC_ATLAS_H));
@@ -175,9 +230,9 @@ impl DynamicTtfAtlas {
             v1: ((oy + gh) as f32) * inv_h,
             width: gw as f32,
             height: gh as f32,
-            xmin: metrics.xmin as f32,
-            ymin: metrics.ymin as f32,
-            advance: metrics.advance_width,
+            xmin,
+            ymin,
+            advance,
         };
         self.cache.insert(key, g);
         g
@@ -506,9 +561,24 @@ impl FontAtlas {
         match &mut self.backend {
             AtlasBackend::Ttf(t) => {
                 let px = DynamicTtfAtlas::px_for_scale(scale);
-                let (m, bmp) = t.font.rasterize(ch, px);
-                let nz = bmp.iter().filter(|&&b| b > 0).count();
-                (m.width, m.height, nz)
+                let glyph = t
+                    .font
+                    .glyph_id(ch)
+                    .with_scale_and_position(t.ab_scale(px), point(0.0, 0.0));
+                if let Some(outlined) = t.font.outline_glyph(glyph) {
+                    let bb = outlined.px_bounds();
+                    let gw = bb.width().ceil().max(0.0) as usize;
+                    let gh = bb.height().ceil().max(0.0) as usize;
+                    let mut nz = 0usize;
+                    outlined.draw(|_, _, cov| {
+                        if (cov.clamp(0.0, 1.0) * 255.0 + 0.5) as u8 > 0 {
+                            nz += 1;
+                        }
+                    });
+                    (gw, gh, nz)
+                } else {
+                    (0, 0, 0)
+                }
             }
             AtlasBackend::Bitmap => {
                 let code = ch as u32;
@@ -555,14 +625,14 @@ pub fn is_cjk_breakable(ch: char) -> bool {
     )
 }
 
-fn has_cjk_and_latin(font: &fontdue::Font) -> bool {
-    font.lookup_glyph_index('A') != 0
-        && font.lookup_glyph_index('0') != 0
-        && font.lookup_glyph_index('汉') != 0
-        && font.lookup_glyph_index('字') != 0
+fn has_cjk_and_latin<F: Font>(font: &F) -> bool {
+    font.glyph_id('A').0 != 0
+        && font.glyph_id('0').0 != 0
+        && font.glyph_id('汉').0 != 0
+        && font.glyph_id('字').0 != 0
 }
 
-fn try_load_font_file(path: &Path, require_cjk: bool) -> Option<(fontdue::Font, String)> {
+fn try_load_font_file(path: &Path, require_cjk: bool) -> Option<(FontVec, String)> {
     let bytes = fs::read(path).ok()?;
     let fname = path
         .file_name()
@@ -570,7 +640,8 @@ fn try_load_font_file(path: &Path, require_cjk: bool) -> Option<(fontdue::Font, 
         .unwrap_or("system.ttf")
         .to_string();
 
-    // Try collection indices 0..6 for `.ttc` font collections (or 0 for `.ttf`/`.otf`).
+    // Probe collection indices 0..6 via zero-copy `FontRef` for `.ttc`/`.otc` collections
+    // (or 0 for `.ttf`/`.otf`) so we never duplicate the font file buffer during selection.
     let is_ttc = path
         .extension()
         .and_then(|e| e.to_str())
@@ -578,24 +649,22 @@ fn try_load_font_file(path: &Path, require_cjk: bool) -> Option<(fontdue::Font, 
         .unwrap_or(false);
     let max_idx = if is_ttc { 6 } else { 1 };
 
-    let mut fallback_latin: Option<fontdue::Font> = None;
+    let mut fallback_latin_idx: Option<u32> = None;
     for idx in 0..max_idx {
-        let settings = fontdue::FontSettings {
-            collection_index: idx,
-            scale: 24.0,
-            load_substitutions: true,
-        };
-        let Ok(font) = fontdue::Font::from_bytes(bytes.as_slice(), settings) else {
+        let Ok(face) = FontRef::try_from_slice_and_index(&bytes, idx) else {
             continue;
         };
-        if has_cjk_and_latin(&font) {
+        if has_cjk_and_latin(&face) {
+            let font = FontVec::try_from_vec_and_index(bytes, idx).ok()?;
             return Some((font, format!("{fname}#{idx}")));
         }
-        if !require_cjk && fallback_latin.is_none() && font.lookup_glyph_index('A') != 0 {
-            fallback_latin = Some(font);
+        if !require_cjk && fallback_latin_idx.is_none() && face.glyph_id('A').0 != 0 {
+            fallback_latin_idx = Some(idx);
         }
     }
-    fallback_latin.map(|f| (f, fname))
+    let idx = fallback_latin_idx?;
+    let font = FontVec::try_from_vec_and_index(bytes, idx).ok()?;
+    Some((font, fname))
 }
 
 fn collect_font_dir_candidates(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
@@ -631,7 +700,7 @@ fn collect_font_dir_candidates(dir: &Path, out: &mut Vec<PathBuf>, depth: usize)
 /// 1. `--font <path>` explicit override
 /// 2. `$GIZLET_FONT_DIR` (Gizlet OS Runtime 1 ships Gizlet Sans CJK + Latin)
 /// 3. Standard Linux / Gizlet OS / macOS system CJK fonts
-pub fn discover_system_font(explicit: Option<&Path>) -> Option<(fontdue::Font, String)> {
+pub fn discover_system_font(explicit: Option<&Path>) -> Option<(FontVec, String)> {
     // 1. Explicit CLI override
     if let Some(p) = explicit {
         if let Some(loaded) = try_load_font_file(p, false) {
@@ -683,7 +752,7 @@ pub fn discover_system_font(explicit: Option<&Path>) -> Option<(fontdue::Font, S
         "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
         "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
         "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
-        // macOS CJK sans-serif fonts (ordered by fontdue compatibility & clarity)
+        // macOS CJK sans-serif fonts (ordered by compatibility & clarity)
         "/System/Library/Fonts/STHeiti Medium.ttc",
         "/System/Library/Fonts/STHeiti Light.ttc",
         "/System/Library/Fonts/Hiragino Sans GB.ttc",

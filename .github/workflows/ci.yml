@@ -35,14 +35,17 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
             cargo test --locked --workspace
+            cargo test --locked -p game-kit-pack --features gzla,json
             cargo test --locked -p game-kit-host --features evdev
           else
             cargo test --locked --workspace
+            cargo test --locked -p game-kit-pack --features gzla,json
           fi
       - name: Clippy
         shell: bash
         run: |
           cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo clippy --locked -p game-kit-pack --all-targets --features gzla,json -- -D warnings
           cargo clippy --locked -p game-kit-gfx --all-targets --features gl,vk,sdl,font -- -D warnings
           if [ "$RUNNER_OS" = Linux ]; then
             cargo clippy --locked -p game-kit-host --all-targets --features evdev -- -D warnings
