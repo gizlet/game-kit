@@ -11,6 +11,8 @@ publish.workspace = true
 [features]
 default = ["pack", "host"]
 pack = ["dep:game-kit-pack"]
+pack-json = ["pack", "game-kit-pack/json"]
+pack-gzla = ["pack", "game-kit-pack/gzla"]
 host = ["dep:game-kit-host"]
 gfx = ["dep:game-kit-gfx"]
 gfx-gl = ["gfx", "game-kit-gfx/gl"]

@@ -10,7 +10,7 @@
 //!   shader preamble/compile, `OffscreenTarget` (with PPM export), and `RingVbo`.
 //! - [`input`]: bridge to `gizlet-device-input` (`GIZLET_INPUT_CONFIG`,
 //!   `GIZLET_SWAP_AB`, dead zones, optional Linux `evdev` and feedback).
-//! - [`font`]: backend-agnostic pure-CPU `fontdue` CJK + Latin dynamic glyph
+//! - [`font`]: backend-agnostic pure-CPU lazy `ab_glyph` CJK + Latin dynamic glyph
 //!   atlas (discovering `$GIZLET_FONT_DIR` first) with embedded 8×8 fallback.
 //! - [`audio`]: pure-Rust software PCM mixer with extensible [`audio::PcmSource`],
 //!   WAV/Ogg Vorbis decoders, and streaming MP3 playlists.

@@ -7,6 +7,10 @@
 pub mod binio;
 pub mod dds;
 pub mod etc2;
+#[cfg(feature = "gzla")]
+pub mod gzla;
+#[cfg(feature = "json")]
+pub mod json;
 pub mod meshopt;
 pub mod texpack;
 
