@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 rust-version = "1.88"
 license = "MIT"
@@ -21,9 +21,9 @@ ab_glyph = "0.2.32"
 ash = { version = "0.38", default-features = false, features = ["loaded", "std"] }
 crc32fast = "1.5"
 flate2 = "1.1"
-game-kit-gfx = { path = "crates/game-kit-gfx", version = "0.3.0" }
-game-kit-host = { path = "crates/game-kit-host", version = "0.3.0", default-features = false }
-game-kit-pack = { path = "crates/game-kit-pack", version = "0.3.0" }
+game-kit-gfx = { path = "crates/game-kit-gfx", version = "0.3.1" }
+game-kit-host = { path = "crates/game-kit-host", version = "0.3.1", default-features = false }
+game-kit-pack = { path = "crates/game-kit-pack", version = "0.3.1" }
 gizlet-device-input = { git = "https://github.com/gizlet/device-input", tag = "v2.1.0" }
 lewton = "0.10.2"
 libc = "0.2"

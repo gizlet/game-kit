@@ -191,7 +191,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "game-kit"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "game-kit-gfx",
  "game-kit-host",
@@ -200,7 +200,7 @@ dependencies = [
 
 [[package]]
 name = "game-kit-gfx"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "ash",
  "game-kit-host",
@@ -208,7 +208,7 @@ dependencies = [
 
 [[package]]
 name = "game-kit-host"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "ab_glyph",
  "gizlet-device-input",
@@ -219,7 +219,7 @@ dependencies = [
 
 [[package]]
 name = "game-kit-pack"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -229,7 +229,7 @@ dependencies = [
 
 [[package]]
 name = "game-kit-shader"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "naga",
 ]

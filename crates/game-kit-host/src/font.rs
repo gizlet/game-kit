@@ -209,7 +209,7 @@ impl DynamicTtfAtlas {
             let x = gx as usize;
             let y = gy as usize;
             if x < gw && y < gh {
-                let a = (cov.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                let a = raster_coverage_alpha(cov, px);
                 let o = ((oy + y) * DYNAMIC_ATLAS_W + ox + x) * 4;
                 rgba[o] = 255;
                 rgba[o + 1] = 255;
@@ -594,6 +594,21 @@ impl FontAtlas {
     }
 }
 
+/// Convert analytical glyph coverage `cov` in `[0, 1]` to an 8-bit alpha value.
+/// At small handheld pixel sizes (`px <= 22`), thin CJK and Latin strokes can read faint on
+/// low-DPI LCD panels; a mild gamma-0.75 lift strengthens mid-gray stroke coverage while
+/// preserving exact `0` and `255` endpoints and smooth anti-aliased edges.
+#[inline]
+fn raster_coverage_alpha(cov: f32, px: f32) -> u8 {
+    let c = cov.clamp(0.0, 1.0);
+    let lifted = if px <= 22.0 && c > 0.0 && c < 1.0 {
+        c.powf(0.75)
+    } else {
+        c
+    };
+    (lifted * 255.0 + 0.5) as u8
+}
+
 fn write_white_corner(rgba: &mut [u8], stride_w: usize) {
     for py in 0..4usize {
         for px in 0..4usize {
@@ -696,10 +711,72 @@ fn collect_font_dir_candidates(dir: &Path, out: &mut Vec<PathBuf>, depth: usize)
     }
 }
 
+const GIZLET_RUNTIME_FONT_CANDIDATES: &[&str] = &[
+    "/run/gizlet-ota-runtime/share/fonts/GizletSans-Bold.ttf",
+    "/data/device/runtime/1-current/share/fonts/GizletSans-Bold.ttf",
+    "/data/device/runtime/1/share/fonts/GizletSans-Bold.ttf",
+    "/var/lib/gizlet/device/runtime/1/share/fonts/GizletSans-Bold.ttf",
+    "/usr/share/fonts/gizlet/GizletSans-Bold.ttf",
+    "/run/gizlet-ota-runtime/share/fonts/GizletSans-Regular.ttf",
+    "/data/device/runtime/1-current/share/fonts/GizletSans-Regular.ttf",
+    "/data/device/runtime/1/share/fonts/GizletSans-Regular.ttf",
+    "/var/lib/gizlet/device/runtime/1/share/fonts/GizletSans-Regular.ttf",
+    "/usr/share/fonts/gizlet/GizletSans.ttf",
+    "/usr/share/fonts/gizlet/GizletSans-Regular.ttf",
+    "/usr/share/fonts/truetype/gizlet/GizletSans.ttf",
+];
+
+fn gizlet_font_priority(path: &Path) -> (u8, String) {
+    let low = path.to_string_lossy().to_ascii_lowercase();
+    let prio = if low.contains("gizlet") && low.contains("bold") {
+        0
+    } else if low.contains("gizlet") {
+        1
+    } else if low.contains("cjk") || low.contains("sc") || low.contains("hans") {
+        2
+    } else if low.contains("sans") {
+        3
+    } else {
+        4
+    };
+    (prio, low)
+}
+
+/// Discover a Gizlet OS Runtime font (preferring `GizletSans-Bold.ttf`, which combines
+/// Atkinson Hyperlegible Next + Noto Sans CJK SC) from `$GIZLET_FONT_DIR` or standard
+/// Gizlet OS Runtime 1 mount paths. Returns `None` on desktop hosts without Gizlet fonts.
+pub fn discover_gizlet_font() -> Option<PathBuf> {
+    if let Ok(dir) = std::env::var("GIZLET_FONT_DIR") {
+        let dir_path = PathBuf::from(dir.trim());
+        if dir_path.is_dir() {
+            let mut cands = Vec::new();
+            collect_font_dir_candidates(&dir_path, &mut cands, 0);
+            cands.sort_by_key(|p| gizlet_font_priority(p));
+            for p in &cands {
+                if try_load_font_file(p, true).is_some() {
+                    return Some(p.clone());
+                }
+            }
+            for p in &cands {
+                if try_load_font_file(p, false).is_some() {
+                    return Some(p.clone());
+                }
+            }
+        }
+    }
+    for p in GIZLET_RUNTIME_FONT_CANDIDATES {
+        let path = Path::new(p);
+        if path.is_file() {
+            return Some(path.to_path_buf());
+        }
+    }
+    None
+}
+
 /// Auto-discover a Unicode/CJK TTF/OTF/TTC font:
 /// 1. `--font <path>` explicit override
 /// 2. `$GIZLET_FONT_DIR` (Gizlet OS Runtime 1 ships Gizlet Sans CJK + Latin)
-/// 3. Standard Linux / Gizlet OS / macOS system CJK fonts
+/// 3. Standard Gizlet OS / Linux / macOS / Windows system CJK fonts
 pub fn discover_system_font(explicit: Option<&Path>) -> Option<(FontVec, String)> {
     // 1. Explicit CLI override
     if let Some(p) = explicit {
@@ -714,19 +791,7 @@ pub fn discover_system_font(explicit: Option<&Path>) -> Option<(FontVec, String)
         if dir_path.is_dir() {
             let mut cands = Vec::new();
             collect_font_dir_candidates(&dir_path, &mut cands, 0);
-            cands.sort_by_key(|p| {
-                let low = p.to_string_lossy().to_ascii_lowercase();
-                let prio = if low.contains("gizlet") {
-                    0
-                } else if low.contains("cjk") || low.contains("sc") || low.contains("hans") {
-                    1
-                } else if low.contains("sans") {
-                    2
-                } else {
-                    3
-                };
-                (prio, low)
-            });
+            cands.sort_by_key(|p| gizlet_font_priority(p));
             for p in &cands {
                 if let Some(loaded) = try_load_font_file(p, true) {
                     return Some(loaded);
@@ -740,12 +805,19 @@ pub fn discover_system_font(explicit: Option<&Path>) -> Option<(FontVec, String)
         }
     }
 
-    // 3. System CJK fonts (Gizlet OS / Linux / macOS)
+    // 3. Gizlet OS Runtime 1 fonts
+    for p in GIZLET_RUNTIME_FONT_CANDIDATES {
+        let path = Path::new(p);
+        if path.is_file() {
+            if let Some(loaded) = try_load_font_file(path, true) {
+                return Some(loaded);
+            }
+        }
+    }
+
+    // 4. System CJK fonts (Linux / macOS / Windows)
     const SYSTEM_CJK_CANDIDATES: &[&str] = &[
-        // Gizlet OS / Linux CJK fonts
-        "/usr/share/fonts/gizlet/GizletSans.ttf",
-        "/usr/share/fonts/gizlet/GizletSans-Regular.ttf",
-        "/usr/share/fonts/truetype/gizlet/GizletSans.ttf",
+        // Linux CJK fonts
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
         "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
         "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
@@ -773,7 +845,7 @@ pub fn discover_system_font(explicit: Option<&Path>) -> Option<(FontVec, String)
         }
     }
 
-    // 4. Fallback to any clean Latin sans TTF if no CJK font exists on host
+    // 5. Fallback to any clean Latin sans TTF if no CJK font exists on host
     const SYSTEM_LATIN_CANDIDATES: &[&str] = &[
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/TTF/DejaVuSans.ttf",
@@ -987,5 +1059,34 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn small_glyph_contrast_lift_preserves_endpoints_and_boosts_midtones() {
+        assert_eq!(raster_coverage_alpha(0.0, 16.0), 0);
+        assert_eq!(raster_coverage_alpha(1.0, 16.0), 255);
+        assert_eq!(raster_coverage_alpha(-0.5, 16.0), 0);
+        assert_eq!(raster_coverage_alpha(1.5, 16.0), 255);
+        // Small handheld text (<= 22px) lifts mid-gray stroke coverage for crisp LCD legibility.
+        let small_mid = raster_coverage_alpha(0.5, 16.0);
+        let large_mid = raster_coverage_alpha(0.5, 28.0);
+        assert!(
+            small_mid > large_mid,
+            "small_mid={small_mid} large_mid={large_mid}"
+        );
+        assert_eq!(large_mid, 128);
+    }
+
+    #[test]
+    fn gizlet_font_priority_prefers_bold_over_regular() {
+        let bold = gizlet_font_priority(Path::new(
+            "/run/gizlet-ota-runtime/share/fonts/GizletSans-Bold.ttf",
+        ));
+        let reg = gizlet_font_priority(Path::new(
+            "/run/gizlet-ota-runtime/share/fonts/GizletSans-Regular.ttf",
+        ));
+        let noto = gizlet_font_priority(Path::new("/usr/share/fonts/NotoSansCJK-Regular.ttc"));
+        assert!(bold < reg);
+        assert!(reg < noto);
     }
 }
