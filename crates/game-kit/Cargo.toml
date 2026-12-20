@@ -22,3 +22,8 @@ gfx-vk = ["gfx", "game-kit-gfx/vk"]
 game-kit-gfx = { workspace = true, optional = true }
 game-kit-host = { workspace = true, optional = true, features = ["sdl", "gl", "input", "font", "audio"] }
 game-kit-pack = { workspace = true, optional = true }
+
+[[example]]
+name = "skyway"
+required-features = ["host", "gfx-gl"]
+test = true

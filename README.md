@@ -27,6 +27,21 @@ game-kit-gfx = { git = "https://github.com/gizlet/game-kit", tag = "v0.2.0", def
 
 On Gizlet OS (Linux AArch64), enable `game-kit-host/evdev` (alongside `input`) so handheld controls are read directly from `/dev/input` via `gizlet-device-input`.
 
+## Skyway third-person example
+
+[Skyway](crates/game-kit/examples/skyway/main.rs) is a small original obstacle course. It uses the host for input and two draw calls for the static scenery and moving geometry on GL 3.3 or GLES 3.0. All scene, camera and collision code lives in the example.
+
+```bash
+cargo run --locked --release -p game-kit --features gfx-gl --example skyway
+cargo test --locked -p game-kit --features gfx-gl --example skyway
+```
+
+Move with WASD or the left stick, hold Shift or R1 to run, and press Space or A to jump. Drag the mouse, use the arrow keys or move the right stick to orbit the camera. Land on the three gold markers in order. Falling returns you to the last green marker. Press R or Y to restart and Esc or Start + Select to quit. For Gizlet OS builds, enable `gfx-gl,game-kit-host/evdev`.
+
+Pass `-- --capture <new-directory>` to the run command for an eight-second scripted playthrough (240 PPM frames at 960 × 600, about 396 MiB). This requires a display with a GL context. The replay feeds the same movement and jump controller as interactive play.
+
+Pass `-- --level <path>` to try your own blockout. Save the copied actor text as UTF-8. The [small parser](crates/game-kit/examples/skyway/course.rs) reads a subset of UE4 clipboard text for unattached `StaticMeshActor` cubes using `/Engine/BasicShapes/Cube.Cube`. It handles translation in centimetres, scale, and upright quarter turns around Z. The first cube's top centre is the spawn. Additional cubes with `ActorLabel` starting with `Gate` mark checkpoints in file order. See the [handwritten course](crates/game-kit/examples/skyway/islands.t3d). This example generates its own meshes and colours. It does not load cooked packages, materials, arbitrary meshes or Blueprints.
+
 ## Relationship with `rayui` and `g31`
 
 - **`gizlet/device-input`**: reused directly by `game-kit-host::input`; do not duplicate dead zones or A/B-swap logic.

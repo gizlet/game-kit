@@ -1,0 +1,60 @@
+Begin Map
+   Begin Level
+      Begin Actor Class=/Script/Engine.StaticMeshActor Name=Launch
+         Begin Object Name="StaticMeshComponent0"
+            StaticMesh=StaticMesh'"/Engine/BasicShapes/Cube.Cube"'
+            RelativeLocation=(X=0,Y=0,Z=-100)
+            RelativeScale3D=(X=10,Y=11,Z=2)
+         End Object
+         ActorLabel="Launch"
+      End Actor
+      Begin Actor Class=/Script/Engine.StaticMeshActor Name=Step1
+         StaticMesh=StaticMesh'/Engine/BasicShapes/Cube.Cube'
+         RelativeLocation=(X=560,Y=0,Z=-30)
+         RelativeScale3D=(X=1.2,Y=4.8,Z=1)
+      End Actor
+      Begin Actor Class=/Script/Engine.StaticMeshActor Name=Step2
+         StaticMesh=StaticMesh'/Engine/BasicShapes/Cube.Cube'
+         RelativeLocation=(X=680,Y=0,Z=-10)
+         RelativeScale3D=(X=1.2,Y=4.8,Z=1)
+      End Actor
+      Begin Actor Class=/Script/Engine.StaticMeshActor Name=Step3
+         StaticMesh=StaticMesh'/Engine/BasicShapes/Cube.Cube'
+         RelativeLocation=(X=800,Y=0,Z=10)
+         RelativeScale3D=(X=1.2,Y=4.8,Z=1)
+      End Actor
+      Begin Actor Class=/Script/Engine.StaticMeshActor Name=Middle
+         StaticMesh=StaticMesh'/Engine/BasicShapes/Cube.Cube'
+         RelativeLocation=(X=1360,Y=0,Z=-20)
+         RelativeScale3D=(X=7,Y=8,Z=2)
+         ActorLabel="Gate1"
+      End Actor
+      Begin Actor Class=/Script/Engine.StaticMeshActor Name=Hurdle
+         StaticMesh=StaticMesh'/Engine/BasicShapes/Cube.Cube'
+         RelativeLocation=(X=1570,Y=0,Z=122)
+         RelativeScale3D=(X=0.65,Y=3.3,Z=0.84)
+      End Actor
+      Begin Actor Class=/Script/Engine.StaticMeshActor Name=Lookout
+         StaticMesh=StaticMesh'/Engine/BasicShapes/Cube.Cube'
+         RelativeLocation=(X=2170,Y=60,Z=0)
+         RelativeScale3D=(X=6.2,Y=7,Z=2)
+         ActorLabel="Gate2"
+      End Actor
+      Begin Actor Class=/Script/Engine.StaticMeshActor Name=Beacon
+         StaticMesh=StaticMesh'/Engine/BasicShapes/Cube.Cube'
+         RelativeLocation=(X=2980,Y=0,Z=20)
+         RelativeScale3D=(X=10,Y=12,Z=2)
+         ActorLabel="Gate3"
+      End Actor
+      Begin Actor Class=/Script/Engine.StaticMeshActor Name=WestWall
+         StaticMesh=StaticMesh'/Engine/BasicShapes/Cube.Cube'
+         RelativeLocation=(X=170,Y=-365,Z=110)
+         RelativeScale3D=(X=3.4,Y=0.8,Z=2.2)
+      End Actor
+      Begin Actor Class=/Script/Engine.StaticMeshActor Name=EastWall
+         StaticMesh=StaticMesh'/Engine/BasicShapes/Cube.Cube'
+         RelativeLocation=(X=290,Y=364,Z=65)
+         RelativeScale3D=(X=1.4,Y=1.4,Z=1.3)
+      End Actor
+   End Level
+End Map
