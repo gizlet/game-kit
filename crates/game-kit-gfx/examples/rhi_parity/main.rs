@@ -295,6 +295,8 @@ fn run_suite(gpu: &mut GfxDevice, tag: &str) -> Vec<u8> {
 
     // Pass 2: blit `rt` into `rt_blit` using `origin_top_left`.
     let rt_tex = gpu.render_target_texture(rt);
+    // A mid-frame submission hint must preserve the source render target for the blit.
+    gpu.flush_hint();
     {
         let mut pass = gpu.begin_pass(Some(rt_blit), PassAction::clear([0.0, 0.0, 0.0, 1.0]));
         pass.set_pipeline(pipe_blit);
