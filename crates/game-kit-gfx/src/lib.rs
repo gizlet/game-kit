@@ -958,6 +958,19 @@ impl GfxDevice {
         save_rgba_ppm(width, height, &rgba, out_path)
     }
 
+    /// Hint that the driver can start processing completed passes while the CPU
+    /// prepares the rest of this frame. This never presents, waits for completion,
+    /// or advances the frame's upload rings. Call between passes, sparingly.
+    /// GL and GLES issue `glFlush`. Vulkan keeps recording until [`Self::commit`].
+    pub fn flush_hint(&mut self) {
+        match &mut self.backend {
+            #[cfg(feature = "gl")]
+            Backend::Gl(b) => b.flush_hint(),
+            #[cfg(feature = "vk")]
+            Backend::Vk(_) => {}
+        }
+    }
+
     /// Finish the current frame: advance dynamic upload rings and present the Vulkan swapchain
     /// when rendering to a Vulkan window. On GL windows, follow with `win.swap()` (which is a
     /// no-op on Vulkan windows).

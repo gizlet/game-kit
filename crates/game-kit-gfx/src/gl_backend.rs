@@ -1101,6 +1101,12 @@ impl GlBackend {
         Ok(top_down)
     }
 
+    pub fn flush_hint(&mut self) {
+        // SAFETY: The backend's context is current on the rendering thread.
+        // Flush is a required GL/GLES entry point loaded with this context.
+        unsafe { (self.gl.Flush)() }
+    }
+
     pub fn commit(&mut self) {
         self.ubos.advance();
     }
