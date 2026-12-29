@@ -191,7 +191,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "game-kit"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "game-kit-gfx",
  "game-kit-host",
@@ -200,7 +200,7 @@ dependencies = [
 
 [[package]]
 name = "game-kit-gfx"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ash",
  "game-kit-host",
@@ -208,7 +208,7 @@ dependencies = [
 
 [[package]]
 name = "game-kit-host"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ab_glyph",
  "gizlet-device-input",
@@ -219,7 +219,7 @@ dependencies = [
 
 [[package]]
 name = "game-kit-pack"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -229,7 +229,7 @@ dependencies = [
 
 [[package]]
 name = "game-kit-shader"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "naga",
 ]
@@ -246,8 +246,8 @@ dependencies = [
 
 [[package]]
 name = "gizlet-device-input"
-version = "2.1.0"
-source = "git+https://github.com/gizlet/device-input?tag=v2.1.0#fa2b3626ebbae174829ede3bf3805324e5bbbe85"
+version = "2.3.0"
+source = "git+https://github.com/gizlet/device-input?tag=v2.3.0#21745f43194d21d177cdaecaaefb7c94a329bd6a"
 dependencies = [
  "libc",
  "serde_json",
