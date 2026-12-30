@@ -122,9 +122,11 @@ impl InputHost {
         filter: impl FnOnce(&mut u128),
     ) -> Frame {
         let mut frame = self.inner.read(time_secs);
-        let has_evdev_pad = !frame.controllers.is_empty();
+        // Native controllers cover both Gizlet OS `evdev` pads and an active
+        // `GIZLET_VIRTUAL_INPUT` virtual gamepad (which populates `controllers`).
+        let has_native_pad = !frame.controllers.is_empty();
 
-        if has_evdev_pad {
+        if has_native_pad {
             frame.keyboard_is_gamepad = false;
         } else {
             let sdl_pads = window.read_pads();
@@ -249,5 +251,33 @@ mod tests {
         assert!(mapped.down(Button::A));
         assert!(mapped.down(Button::Up));
         assert!(!mapped.down(Button::B));
+    }
+
+    #[cfg(not(target_os = "emscripten"))]
+    #[test]
+    fn virtual_gamepad_populates_controllers_to_short_circuit_sdl2() {
+        let path =
+            std::env::temp_dir().join(format!("gizlet-gamekit-vpad-{}.bin", std::process::id()));
+        let mut writer =
+            gizlet_device_input::virtual_input::VirtualPadWriter::create(&path).unwrap();
+        let mut host = InputHost {
+            inner: Input::with_virtual_input(InputConfig::default(), Some(path.clone())),
+            prev_mapped: [false; BUTTONS],
+        };
+        writer
+            .publish(
+                Button::A.bit() | Button::Right.bit(),
+                0,
+                [(0.5, -0.5), (0.0, 0.0)],
+                [0.0; 2],
+                0,
+            )
+            .unwrap();
+        let frame = host.inner.read(0.0);
+        assert!(!frame.controllers.is_empty());
+        assert!(!frame.keyboard_is_gamepad);
+        assert!(frame.mapped.down(Button::A));
+        assert!(frame.mapped.down(Button::Right));
+        let _ = std::fs::remove_file(&path);
     }
 }

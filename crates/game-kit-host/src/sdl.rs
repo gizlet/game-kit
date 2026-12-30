@@ -398,6 +398,7 @@ mod sys {
         pub fn SDL_InitSubSystem(flags: u32) -> c_int;
         pub fn SDL_Quit();
         pub fn SDL_GetError() -> *const c_char;
+        pub fn SDL_SetHint(name: *const c_char, value: *const c_char) -> c_int;
         pub fn SDL_Delay(ms: u32);
         pub fn SDL_GL_SetAttribute(attr: c_int, value: c_int) -> c_int;
         pub fn SDL_CreateWindow(
@@ -465,6 +466,7 @@ struct SdlTable {
     SDL_InitSubSystem: unsafe extern "C" fn(u32) -> c_int,
     SDL_Quit: unsafe extern "C" fn(),
     SDL_GetError: unsafe extern "C" fn() -> *const c_char,
+    SDL_SetHint: unsafe extern "C" fn(*const c_char, *const c_char) -> c_int,
     SDL_Delay: unsafe extern "C" fn(u32),
     SDL_GL_SetAttribute: unsafe extern "C" fn(c_int, c_int) -> c_int,
     SDL_CreateWindow:
@@ -520,6 +522,7 @@ impl SdlTable {
             SDL_InitSubSystem: sys::SDL_InitSubSystem,
             SDL_Quit: sys::SDL_Quit,
             SDL_GetError: sys::SDL_GetError,
+            SDL_SetHint: sys::SDL_SetHint,
             SDL_Delay: sys::SDL_Delay,
             SDL_GL_SetAttribute: sys::SDL_GL_SetAttribute,
             SDL_CreateWindow: sys::SDL_CreateWindow,
@@ -611,6 +614,10 @@ impl SdlTable {
                 SDL_InitSubSystem: sym!(SDL_InitSubSystem, unsafe extern "C" fn(u32) -> c_int),
                 SDL_Quit: sym!(SDL_Quit, unsafe extern "C" fn()),
                 SDL_GetError: sym!(SDL_GetError, unsafe extern "C" fn() -> *const c_char),
+                SDL_SetHint: sym!(
+                    SDL_SetHint,
+                    unsafe extern "C" fn(*const c_char, *const c_char) -> c_int
+                ),
                 SDL_Delay: sym!(SDL_Delay, unsafe extern "C" fn(u32)),
                 SDL_GL_SetAttribute: sym!(
                     SDL_GL_SetAttribute,
@@ -755,6 +762,123 @@ pub struct SdlPadSnapshot {
     pub axes: [f32; 6],
 }
 
+fn is_background_mode() -> bool {
+    std::env::var_os("GIZLET_BACKGROUND_MODE").is_some_and(|v| v == "1")
+        || std::env::var_os("GIZLET_VIRTUAL_INPUT").is_some_and(|v| !v.is_empty())
+}
+
+#[cfg(target_os = "macos")]
+mod macos_bg {
+    use std::ffi::{c_char, c_void};
+
+    // NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical
+    const ACTIVITY_OPTIONS: u64 = 0x00FF_FFFF | 0xFF_0000_0000;
+
+    #[link(name = "objc")]
+    extern "C" {
+        fn objc_getClass(name: *const c_char) -> *mut c_void;
+        fn sel_registerName(name: *const c_char) -> *mut c_void;
+        fn objc_msgSend();
+    }
+
+    pub struct ActivityGuard {
+        process_info: *mut c_void,
+        activity: *mut c_void,
+    }
+
+    impl ActivityGuard {
+        pub fn begin() -> Self {
+            unsafe {
+                let msg0: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void =
+                    std::mem::transmute(objc_msgSend as *const ());
+                let msg_str: unsafe extern "C" fn(
+                    *mut c_void,
+                    *mut c_void,
+                    *const c_char,
+                ) -> *mut c_void = std::mem::transmute(objc_msgSend as *const ());
+                let msg_begin: unsafe extern "C" fn(
+                    *mut c_void,
+                    *mut c_void,
+                    u64,
+                    *mut c_void,
+                ) -> *mut c_void = std::mem::transmute(objc_msgSend as *const ());
+
+                let cls = objc_getClass(c"NSProcessInfo".as_ptr());
+                let process_info = msg0(cls, sel_registerName(c"processInfo".as_ptr()));
+                let str_cls = objc_getClass(c"NSString".as_ptr());
+                let reason = msg_str(
+                    str_cls,
+                    sel_registerName(c"stringWithUTF8String:".as_ptr()),
+                    c"Gizlet background game rendering".as_ptr(),
+                );
+                let activity = if !process_info.is_null() && !reason.is_null() {
+                    msg_begin(
+                        process_info,
+                        sel_registerName(c"beginActivityWithOptions:reason:".as_ptr()),
+                        ACTIVITY_OPTIONS,
+                        reason,
+                    )
+                } else {
+                    std::ptr::null_mut()
+                };
+                Self {
+                    process_info,
+                    activity,
+                }
+            }
+        }
+    }
+
+    impl Drop for ActivityGuard {
+        fn drop(&mut self) {
+            if self.process_info.is_null() || self.activity.is_null() {
+                return;
+            }
+            unsafe {
+                let msg_ptr: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) =
+                    std::mem::transmute(objc_msgSend as *const ());
+                msg_ptr(
+                    self.process_info,
+                    sel_registerName(c"endActivity:".as_ptr()),
+                    self.activity,
+                );
+            }
+        }
+    }
+
+    pub fn order_windows_back() {
+        unsafe {
+            let msg0: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void =
+                std::mem::transmute(objc_msgSend as *const ());
+            let msg_count: unsafe extern "C" fn(*mut c_void, *mut c_void) -> usize =
+                std::mem::transmute(objc_msgSend as *const ());
+            let msg_at: unsafe extern "C" fn(*mut c_void, *mut c_void, usize) -> *mut c_void =
+                std::mem::transmute(objc_msgSend as *const ());
+            let msg_ptr: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) =
+                std::mem::transmute(objc_msgSend as *const ());
+
+            let app_cls = objc_getClass(c"NSApplication".as_ptr());
+            let app = msg0(app_cls, sel_registerName(c"sharedApplication".as_ptr()));
+            if app.is_null() {
+                return;
+            }
+            let windows = msg0(app, sel_registerName(c"windows".as_ptr()));
+            if windows.is_null() {
+                return;
+            }
+            let count = msg_count(windows, sel_registerName(c"count".as_ptr()));
+            let sel_at = sel_registerName(c"objectAtIndex:".as_ptr());
+            let sel_back = sel_registerName(c"orderBack:".as_ptr());
+            for i in 0..count {
+                let win = msg_at(windows, sel_at, i);
+                if !win.is_null() {
+                    msg_ptr(win, sel_back, std::ptr::null_mut());
+                }
+            }
+        }
+    }
+}
+
 pub struct SdlWindow {
     sdl: SdlTable,
     window: *mut c_void,
@@ -762,6 +886,8 @@ pub struct SdlWindow {
     controllers: Vec<*mut c_void>,
     /// `true` when an OpenGL ES 3.0 context was created; `false` for desktop OpenGL 3.3 Core.
     pub is_gles: bool,
+    #[cfg(target_os = "macos")]
+    _bg_activity: Option<macos_bg::ActivityGuard>,
 }
 
 impl SdlWindow {
@@ -774,12 +900,16 @@ impl SdlWindow {
 
     pub fn create_with_config(cfg: &WindowConfig<'_>) -> Result<Self, String> {
         let sdl = SdlTable::load()?;
+        let background = is_background_mode();
         let is_gles = match cfg.gl_profile {
             GlProfile::Auto => cfg!(all(unix, not(target_os = "macos"))),
             GlProfile::Core33 => false,
             GlProfile::Es30 => true,
         };
         unsafe {
+            if background {
+                let _ = (sdl.SDL_SetHint)(c"SDL_MAC_BACKGROUND_APP".as_ptr(), c"1".as_ptr());
+            }
             if (sdl.SDL_Init)(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0 {
                 return Err(format!("SDL_Init failed: {}", get_error(&sdl)));
             }
@@ -864,9 +994,19 @@ impl SdlWindow {
                     return Err(format!("SDL_GL_CreateContext failed: {err}"));
                 }
                 (sdl.SDL_GL_MakeCurrent)(window, ctx);
-                let vsync = cfg.vsync.unwrap_or(!cfg.hidden);
+                let vsync = cfg.vsync.unwrap_or(!cfg.hidden && !background);
                 let _ = (sdl.SDL_GL_SetSwapInterval)(if vsync { 1 } else { 0 });
                 ctx
+            };
+
+            #[cfg(target_os = "macos")]
+            let bg_activity = if background {
+                if !cfg.hidden {
+                    macos_bg::order_windows_back();
+                }
+                Some(macos_bg::ActivityGuard::begin())
+            } else {
+                None
             };
 
             #[cfg(all(unix, not(target_os = "macos")))]
@@ -880,6 +1020,8 @@ impl SdlWindow {
                 gl_ctx,
                 controllers: Vec::new(),
                 is_gles,
+                #[cfg(target_os = "macos")]
+                _bg_activity: bg_activity,
             };
             me.scan_controllers();
             Ok(me)
